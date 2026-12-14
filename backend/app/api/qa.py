@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -9,9 +9,11 @@ from app.schemas.qa import QARequest, QAResponse
 from app.services.knowledge_base_service import get_knowledge_base
 from app.services.rag_service import answer_question
 from app.schemas.qa import QAChatRequest
+from app.schemas.agent import SessionId
 from app.services.chat_history_service import (
     get_history,
     add_message,
+    clear_history,
 )
 
 
@@ -19,6 +21,26 @@ router = APIRouter(
     prefix="/api/knowledge-bases",
     tags=["知识库问答"],
 )
+
+
+def _check_session_library(knowledge_base_id: int, user: User, db: Session) -> None:
+    if get_knowledge_base(db=db, knowledge_base_id=knowledge_base_id, owner_id=user.id) is None:
+        raise HTTPException(status_code=404, detail="知识库不存在或无权访问")
+
+
+@router.get("/{knowledge_base_id}/chat/sessions/{session_id}")
+def read_rag_session(knowledge_base_id: int, session_id: SessionId,
+                     db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _check_session_library(knowledge_base_id, user, db)
+    return get_history(user.id, session_id, scope=f"rag:{knowledge_base_id}")
+
+
+@router.delete("/{knowledge_base_id}/chat/sessions/{session_id}", status_code=204)
+def clear_rag_session(knowledge_base_id: int, session_id: SessionId,
+                      db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _check_session_library(knowledge_base_id, user, db)
+    clear_history(user.id, session_id, scope=f"rag:{knowledge_base_id}")
+    return Response(status_code=204)
 
 
 @router.post(
@@ -59,6 +81,7 @@ def knowledge_base_qa(
             question=request.question,
             knowledge_base_id=knowledge_base_id,
             top_k=request.top_k,
+            mode=request.mode,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -96,6 +119,7 @@ def knowledge_base_qa(
         "question": request.question,
         "answer": result["answer"],
         "retrieved_count": result["retrieved_count"],
+        "abstained": result.get("abstained", not result["sources"]),
         "sources": result["sources"],
     }
 
@@ -109,6 +133,7 @@ def knowledge_base_chat(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    scope = f"rag:{knowledge_base_id}" if request.isolated_session else None
     # 1. 检查知识库归属
     try:
         knowledge_base = get_knowledge_base(
@@ -138,6 +163,7 @@ def knowledge_base_chat(
         history = get_history(
             user_id=current_user.id,
             session_id=request.session_id,
+            scope=scope,
         )
     except Exception as exc:
         import logging
@@ -154,6 +180,7 @@ def knowledge_base_chat(
             question=request.question,
             knowledge_base_id=knowledge_base_id,
             top_k=request.top_k,
+            mode=request.mode,
             history=history,
         )
     except ValueError as exc:
@@ -192,6 +219,7 @@ def knowledge_base_chat(
             session_id=request.session_id,
             role="user",
             content=request.question,
+            scope=scope,
         )
 
         add_message(
@@ -199,6 +227,7 @@ def knowledge_base_chat(
             session_id=request.session_id,
             role="assistant",
             content=result["answer"],
+            scope=scope,
         )
     except Exception as exc:
         import logging
@@ -216,5 +245,6 @@ def knowledge_base_chat(
         "question": request.question,
         "answer": result["answer"],
         "retrieved_count": result["retrieved_count"],
+        "abstained": result.get("abstained", not result["sources"]),
         "sources": result["sources"],
     }

@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.dependencies import get_current_user
 from app.models.user import User
@@ -14,9 +14,12 @@ from app.services.knowledge_base_service import get_knowledge_base
 from app.services.rag_agent_service import run_rag_agent
 from app.schemas.agent import RAGAgentRequest, RAGAgentResponse
 
-from app.schemas.agent import AgentChatRequest, AgentChatResponse
+from app.schemas.agent import AgentChatRequest, AgentChatResponse, SessionId
+from app.services.ops_history_service import list_diagnostics, remember_diagnostic
+from app.services.ops_diagnostic_service import RedisDiagnostic, run_redis_diagnostic
 from app.services.chat_history_service import (
     add_message,
+    clear_history,
     get_history,
 )
 logger = logging.getLogger(__name__)
@@ -25,6 +28,29 @@ router = APIRouter(
     prefix="/api/agent",
     tags=["AI Agent"],
 )
+
+
+@router.get("/diagnostics")
+def diagnostics(current_user: User = Depends(get_current_user)):
+    return list_diagnostics(current_user.id)
+
+
+@router.post("/diagnostics/redis/{tool}", response_model=AgentResponse)
+def fixed_redis_diagnostic(tool: RedisDiagnostic, user: User = Depends(get_current_user)):
+    result = run_redis_diagnostic(tool)
+    remember_diagnostic(user.id, "redis", result)
+    return result
+
+
+@router.get("/chat/sessions/{session_id}")
+def read_ops_session(session_id: SessionId, user: User = Depends(get_current_user)):
+    return get_history(user.id, session_id, scope="ops")
+
+
+@router.delete("/chat/sessions/{session_id}", status_code=204)
+def clear_ops_session(session_id: SessionId, user: User = Depends(get_current_user)):
+    clear_history(user.id, session_id, scope="ops")
+    return Response(status_code=204)
 
 
 @router.post(
@@ -52,11 +78,14 @@ def run_rag_agent_api(
 
     # 2. 执行 RAG + Agent 联合诊断
     try:
-        return run_rag_agent(
+        result = run_rag_agent(
             question=request.question,
             knowledge_base_id=knowledge_base_id,
             top_k=request.top_k,
+            mode=request.mode,
         )
+        remember_diagnostic(current_user.id, "joint", result)
+        return result
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
@@ -85,12 +114,15 @@ def run_agent_api(
 
     try:
         result = run_agent_langchain(request.question)
+        remember_diagnostic(current_user.id, "redis", result)
 
         return {
             "question": result["question"],
             "answer": result["answer"],
             "tool_calls": result["tool_calls"],
             "tool_call_count": result["tool_call_count"],
+            "trace_id": result.get("trace_id"),
+            "metrics": result.get("metrics", {}),
             "stopped_by_limit": result.get(
                 "stopped_by_limit",
                 False,
@@ -122,10 +154,12 @@ def agent_chat_api(
     request: AgentChatRequest,
     current_user: User = Depends(get_current_user),
 ):
+    scope = "ops" if request.isolated_session else None
     # 1. 获取当前用户的会话历史
     history = get_history(
         user_id=current_user.id,
         session_id=request.session_id,
+        scope=scope,
     )
 
     # 2. 调用 Agent，结合历史生成回答
@@ -157,6 +191,7 @@ def agent_chat_api(
         session_id=request.session_id,
         role="user",
         content=request.question,
+        scope=scope,
     )
 
     add_message(
@@ -164,7 +199,9 @@ def agent_chat_api(
         session_id=request.session_id,
         role="assistant",
         content=result["answer"],
+        scope=scope,
     )
+    remember_diagnostic(current_user.id, "chat", result)
 
     return {
         "session_id": request.session_id,
@@ -172,5 +209,7 @@ def agent_chat_api(
         "answer": result["answer"],
         "tool_calls": result["tool_calls"],
         "tool_call_count": result["tool_call_count"],
+        "trace_id": result.get("trace_id"),
+        "metrics": result.get("metrics", {}),
         "stopped_by_limit": result.get("stopped_by_limit", False),
     }

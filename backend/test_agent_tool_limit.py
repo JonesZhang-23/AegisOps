@@ -1,4 +1,5 @@
 
+import os
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
@@ -54,6 +55,7 @@ def test_agent_stops_at_tool_limit():
     }
 
     with (
+        patch.dict(os.environ, {"LLM_MODEL": "test-model"}),
         patch.object(
             agent_service,
             "get_llm_client",

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AegisOps 2.1</title>
+    <link rel="stylesheet" href="./styles.css?v=2.1-hybrid">
+    <script src="./app.js?v=2.1-hybrid" defer></script>
+    <script src="./platform.js?v=2.1-index-recovery" defer></script>
+</head>
+<body>
+    <header>
+        <a href="#dashboard" class="brand">AegisOps <span>2.1</span></a>
+        <nav id="platform-nav" class="actions" aria-label="工作台" hidden>
+            <button data-page="dashboard">首页</button><button data-page="research" data-admin-only>Research Agent</button>
+            <button data-page="ops">Ops Agent</button><button data-page="knowledge">知识库</button>
+            <button data-page="tasks" data-admin-only>研究任务</button><button data-page="eval" data-admin-only>Eval</button>
+        </nav>
+        <div id="account-actions" class="actions" hidden>
+            <button type="button" id="open-password" class="secondary">修改密码</button>
+            <button type="button" id="switch-account" class="secondary">切换账号</button>
+            <button type="button" id="logout" class="secondary">退出登录</button>
+        </div>
+    </header>
+    <main>
+        <h1 id="page-title">AegisOps 工作台</h1>
+        <p id="status" role="status" aria-live="polite"></p>
+        <form id="login" class="panel login" method="post">
+            <h2>账号登录</h2>
+            <label for="username">用户名</label>
+            <input id="username" name="username" autocomplete="username" required>
+            <label for="password">密码</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+            <div class="actions">
+                <button id="login-submit">登录</button>
+                <button type="button" id="return-to-session" class="plain" hidden>返回</button>
+            </div>
+            <details class="recovery">
+                <summary>忘记密码</summary>
+                <p id="recovery-hint">在部署工作台的电脑上运行下列命令，找到当前实例的后端容器。</p>
+                <pre><code id="recovery-command">docker ps --format '{{.Names}} {{.Ports}}'</code></pre>
+                <p id="recovery-fallback">找到容器后，替换下面命令中的容器名和用户名，按提示输入两次新密码。</p>
+                <pre id="recovery-example"><code>docker exec -it YOUR_BACKEND_CONTAINER python -B reset_password.py YOUR_USERNAME</code></pre>
+            </details>
+        </form>
+        <form id="change-password" class="panel login" method="post" hidden>
+            <h2>修改密码</h2>
+            <label for="current-password">当前密码</label>
+            <input id="current-password" name="current_password" type="password" autocomplete="current-password" maxlength="50" required>
+            <label for="new-password">新密码（10–30 个字符，至少包含字母、数字、特殊符号中的两类）</label>
+            <input id="new-password" name="new_password" type="password" autocomplete="new-password" required>
+            <label for="confirm-password">确认新密码</label>
+            <input id="confirm-password" type="password" autocomplete="new-password" required>
+            <div class="actions">
+                <button>保存新密码</button>
+                <button type="button" id="cancel-password" class="plain">取消</button>
+            </div>
+        </form>
+        <section id="dashboard-view" hidden>
+            <div class="platform-grid">
+                <article class="panel module-card module-research" data-admin-only><h2>Research Agent</h2><p>研究计划、引用证据和报告</p><button data-page="research">进入研究</button></article>
+                <article class="panel module-card module-ops"><h2>Ops Agent</h2><p>Redis 实时数据、工具调用和诊断</p><button data-page="ops">进入诊断</button></article>
+                <article class="panel module-card module-library"><h2>知识库</h2><p id="library-count"></p><button data-page="knowledge">管理知识库</button></article>
+            </div>
+            <div class="platform-grid platform-history">
+                <section class="panel" data-admin-only><h2>最近研究任务</h2><ul id="dashboard-tasks"></ul></section>
+                <section class="panel"><h2>最近诊断记录</h2><ul id="dashboard-ops"></ul></section>
+            </div>
+        </section>
+        <section id="eval-view" hidden>
+            <div class="actions">
+                <button id="refresh-eval" class="plain">刷新评测结果</button>
+                <p id="eval-status" class="hint" aria-live="polite"></p>
+            </div>
+            <section class="panel benchmark"><h2>混合检索基准</h2><div id="retrieval-eval" aria-live="polite"></div></section>
+            <div class="platform-grid" id="eval-metrics"></div>
+            <p id="eval-method" class="hint"></p>
+            <section class="panel" id="eval-comparison" hidden>
+                <h2>按评测版本比较</h2>
+                <div class="actions">
+                    <label>当前版本 <select id="eval-current"></select></label>
+                    <label>对比版本 <select id="eval-baseline"></select></label>
+                </div>
+                <div id="eval-deltas" aria-live="polite"></div>
+            </section>
+            <div id="eval-cases"></div>
+        </section>
+        <section id="ops-view" hidden>
+            <div class="platform-grid">
+                <article class="panel"><h2>Redis 实时诊断</h2>
+                    <div class="actions">
+                        <button data-tool="check_redis_connection">检查连接</button>
+                        <button data-tool="get_redis_memory_info">检查内存</button>
+                        <button data-tool="get_redis_server_info">服务状态</button>
+                    </div>
+                    <p id="live-state" class="hint" aria-live="polite">尚未检测</p>
+                    <dl id="live-metrics" class="metric-grid" hidden></dl>
+                </article>
+                <article class="panel"><h2>运维对话</h2>
+                    <p class="hint" id="ops-session"></p>
+                    <p id="ops-chat-log"></p>
+                    <form id="open-ops-session"><label for="ops-session-input">打开历史会话</label>
+                        <input id="ops-session-input" maxlength="64" pattern="[a-zA-Z0-9_\-]+" required>
+                        <button type="submit" class="plain">读取会话</button>
+                    </form>
+                    <form id="ops-chat-form"><label for="ops-question">运维问题</label><input id="ops-question" maxlength="2000" required>
+                        <div class="actions"><button>发送</button><button type="button" id="cancel-ops-job" class="plain" hidden>取消执行</button><button type="button" id="new-ops-session" class="plain">新建会话</button><button type="button" id="clear-ops-session" class="danger">清空当前对话</button></div>
+                    </form>
+                </article>
+                <article class="panel"><h2>知识库联合诊断</h2>
+                    <form id="joint-form"><label for="joint-library">知识库</label><select id="joint-library" required></select>
+                        <label>检索策略<select id="joint-mode"><option value="hybrid">混合 · RRF + 精排</option><option value="bm25">关键词 · BM25</option><option value="vector">语义 · BGE</option></select></label>
+                        <label for="joint-question">诊断问题</label><input id="joint-question" maxlength="2000" required><button>联合诊断</button>
+                    </form>
+                </article>
+            </div>
+            <section class="panel platform-history" id="ops-output" hidden></section>
+        </section>
+        <section id="knowledge-view" hidden>
+            <div class="platform-grid">
+                <section class="panel"><h2>知识库管理</h2>
+                    <label for="library-select">当前知识库</label><select id="library-select"></select>
+                    <p id="library-details"></p>
+                    <form id="library-form"><label for="library-name">名称</label><input id="library-name" maxlength="100" required>
+                        <label for="library-description">描述</label><input id="library-description">
+                        <div class="actions"><button>新建知识库</button><button type="button" id="rename-library" class="plain">保存修改</button><button type="button" id="delete-library" class="danger">删除知识库</button></div>
+                    </form>
+                </section>
+                <section class="panel"><h2>文档</h2><form id="upload-form"><label for="upload-file">TXT 文档</label>
+                    <input id="upload-file" type="file" accept=".txt,text/plain" required><button>上传</button></form>
+                    <ul id="document-list"></ul>
+                    <h3>检索索引</h3>
+                    <p class="hint" id="index-state" aria-live="polite"></p>
+                    <button type="button" class="plain" id="rebuild-index" disabled>从向量库重建倒排索引</button>
+                </section>
+                <section class="panel"><h2>知识库问答</h2><form id="rag-form"><label>检索策略<select id="rag-mode"><option value="hybrid">混合 · RRF + 精排</option><option value="bm25">关键词 · BM25</option><option value="vector">语义 · BGE</option></select></label>
+                    <label for="rag-question">问题</label>
+                    <input id="rag-question" maxlength="2000" required>
+                    <label class="toggle"><input id="rag-multiturn" type="checkbox"> 多轮聊天</label>
+                    <div class="actions"><button>提问</button><button type="button" id="preview-search" class="plain">仅检索</button><button type="button" id="new-rag-session" class="plain">重开会话</button></div></form>
+                    <p id="rag-session" class="hint"></p>
+                    <p id="rag-chat-log"></p>
+                    <form id="open-rag-session"><label for="rag-session-input">打开当前知识库的历史会话</label>
+                        <input id="rag-session-input" maxlength="64" pattern="[a-zA-Z0-9_\-]+" required>
+                        <div class="actions"><button type="submit" class="plain">读取会话</button><button type="button" id="clear-rag-session" class="danger">清空当前对话</button></div>
+                    </form>
+                    <section id="rag-output" hidden></section>
+                </section>
+            </div>
+        </section>
+        <form id="research" class="panel" method="post" hidden>
+            <label for="question">研究问题</label>
+            <textarea id="question" name="question" rows="3" maxlength="1000" required
+                      placeholder="例如：Redis 收到 PING 会返回什么？"></textarea>
+            <details class="public-search">
+                <summary>补充公开资料</summary>
+                <label for="public-query">Stack Overflow 搜索关键词</label>
+                <input id="public-query" name="public_query" maxlength="200" autocomplete="off"
+                       placeholder="例如：Redis">
+                <p class="hint">填入公开关键词才会发起搜索。请勿在此输入内部信息。</p>
+            </details>
+            <label for="saved-evidence">引用收藏的证据</label>
+            <select id="saved-evidence" name="saved_evidence_id">
+                <option value="">仅检索本次问题</option>
+            </select>
+            <div class="actions">
+                <button>开始研究</button>
+                <button type="button" id="cancel-research-job" class="plain" hidden>取消研究</button>
+                <label class="toggle"><input id="report-mode" type="checkbox" checked> 生成 DeepSeek 报告</label>
+            </div>
+        </form>
+        <section id="results" class="panel" hidden>
+            <div class="actions">
+                <h2 id="result-title">研究结果</h2>
+                <button type="button" id="save-evidence" class="plain" hidden>收藏证据</button>
+            </div>
+            <p id="run-metrics" class="hint" hidden></p>
+            <details><summary>研究执行过程</summary><p id="research-trace"></p></details>
+            <p id="answer"></p>
+            <ol id="sources"></ol>
+        </section>
+        <section id="task-history" class="panel" hidden>
+            <div class="actions">
+                <h2>最近的研究任务</h2>
+                <button type="button" id="refresh-tasks" class="plain">刷新</button>
+            </div>
+            <ul id="tasks"></ul>
+        </section>
+    </main>
+    <dialog id="logout-confirmation" aria-labelledby="logout-title" aria-describedby="logout-warning">
+        <form method="dialog">
+            <h2 id="logout-title">确认退出登录？</h2>
+            <p id="logout-warning">退出后需要重新登录才能使用研究工作台。</p>
+            <div class="actions">
+                <button value="cancel" class="plain" autofocus>取消</button>
+                <button value="confirm" class="danger">确认退出</button>
+            </div>
+        </form>
+    </dialog>
+</body>
+</html>

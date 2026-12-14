@@ -1,16 +1,35 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.schemas.auth import RegisterRequest, LoginRequest, TokenResponse
-from app.services.auth_service import register_user, login_user
+from app.core.redis_client import redis_client
+from app.schemas.auth import ChangePasswordRequest, RegisterRequest, LoginRequest, TokenResponse
+from app.services.auth_service import register_user, login_user, password_hash, replace_password
 
-from app.dependencies import get_current_user,require_admin
+from app.dependencies import get_current_user, require_admin, security
 from app.models.user import User
+
+class AuthRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def redact_invalid_input(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as error:
+                detail = [{key: detail[key] for key in ("loc", "msg", "type")} for detail in error.errors()]
+                raise HTTPException(status_code=422, detail=detail) from None
+
+        return redact_invalid_input
+
 
 router = APIRouter(
     prefix="/api/auth",
-    tags=["认证"]
+    tags=["认证"],
+    route_class=AuthRoute,
 )
 
 
@@ -78,6 +97,27 @@ def get_me(
         "username": current_user.username,
         "role": current_user.role
     }
+
+
+@router.post("/logout", status_code=204)
+def logout(credentials: HTTPAuthorizationCredentials = Depends(security)) -> Response:
+    redis_client.delete(f"login:token:{credentials.credentials}")
+    return Response(status_code=204)
+
+
+@router.post("/change-password", status_code=204)
+def change_password(
+    request: ChangePasswordRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    if not password_hash.verify(request.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    if request.current_password == request.new_password:
+        raise HTTPException(status_code=400, detail="新密码需与当前密码不同")
+    if not replace_password(db, user, request.new_password):
+        raise HTTPException(status_code=409, detail="密码已发生变化，请重新登录")
+    return Response(status_code=204)
 
 @router.get("/admin/test")
 def admin_test(

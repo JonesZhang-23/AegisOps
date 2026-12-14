@@ -78,7 +78,11 @@ def delete_knowledge_base(
     knowledge_base: KnowledgeBase,
 ):
     """删除知识库"""
+    from app.services.vector_store_service import clear_index
+
+    kb = knowledge_base.id
     db.delete(knowledge_base)
-    db.commit()
+    db.flush()
+    clear_index(kb, db=db)
 
     return True

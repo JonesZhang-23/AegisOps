@@ -2,6 +2,7 @@ import json
 import re
 
 from app.core.redis_client import redis_client
+from redis.client import Pipeline
 
 
 # 会话历史保存 24 小时
@@ -14,7 +15,7 @@ MAX_HISTORY_MESSAGES = 20
 MAX_MESSAGE_LENGTH = 4000
 
 
-def _get_history_key(user_id: int, session_id: str) -> str:
+def _get_history_key(user_id: int, session_id: str, scope: str | None = None) -> str:
     """
     生成用户隔离的会话 Redis Key。
     同一个 session_id 在不同用户下对应不同 Key。
@@ -27,7 +28,8 @@ def _get_history_key(user_id: int, session_id: str) -> str:
     ):
         raise ValueError("session_id 格式无效")
 
-    return f"aegisops:chat:{user_id}:{session_id}"
+    prefix = f"aegisops:chat:{scope}:{user_id}" if scope else f"aegisops:chat:{user_id}"
+    return f"{prefix}:{session_id}"
 
 
 def add_message(
@@ -35,6 +37,8 @@ def add_message(
     session_id: str,
     role: str,
     content: str,
+    *,
+    scope: str | None = None,
 ) -> None:
     """
     添加一条对话消息，并刷新会话 TTL。
@@ -51,7 +55,7 @@ def add_message(
             f"消息长度不能超过 {MAX_MESSAGE_LENGTH} 个字符"
         )
 
-    key = _get_history_key(user_id, session_id)
+    key = _get_history_key(user_id, session_id, scope)
 
     message = {
         "role": role,
@@ -69,15 +73,27 @@ def add_message(
         pipe.execute()
 
 
+def stage_ops_turn(pipe: Pipeline, user_id: int, session_id: str, question: str, answer: str) -> None:
+    key = _get_history_key(user_id, session_id, "ops")
+    pipe.rpush(key, *[
+        json.dumps({"role": role, "content": content.strip()[:MAX_MESSAGE_LENGTH]}, ensure_ascii=False)
+        for role, content in (("user", question), ("assistant", answer))
+    ])
+    pipe.ltrim(key, -MAX_HISTORY_MESSAGES, -1)
+    pipe.expire(key, CHAT_HISTORY_TTL)
+
+
 def get_history(
     user_id: int,
     session_id: str,
+    *,
+    scope: str | None = None,
 ) -> list[dict[str, str]]:
     """
     按时间顺序获取会话历史。
     查询历史不会自动延长 TTL。
     """
-    key = _get_history_key(user_id, session_id)
+    key = _get_history_key(user_id, session_id, scope)
 
     raw_messages = redis_client.lrange(
         key,
@@ -106,12 +122,14 @@ def get_history(
 def clear_history(
     user_id: int,
     session_id: str,
+    *,
+    scope: str | None = None,
 ) -> bool:
     """
     删除当前用户指定会话的历史。
     不影响其他用户或其他会话。
     """
-    key = _get_history_key(user_id, session_id)
+    key = _get_history_key(user_id, session_id, scope)
 
     return bool(redis_client.delete(key))
 

@@ -1,5 +1,8 @@
 import json
 import logging
+from threading import Event
+from time import monotonic
+from opentelemetry.trace import StatusCode
 
 from langchain_core.messages import (
     SystemMessage,
@@ -19,6 +22,7 @@ from app.services.agent_tool_registry import (
     get_tool_definitions,
     execute_tool,
 )
+from app.core.telemetry import record_model_usage, research_span, tracer
 
 
 logger = logging.getLogger(__name__)
@@ -28,6 +32,17 @@ def run_agent_langchain(
     question: str,
     context: str | None = None,
     history: list[dict[str, str]] | None = None,
+    *,
+    stop: Event | None = None,
+) -> dict:
+    with research_span(tracer, "Ops agent") as span:
+        result = _run_agent(question, context, history, stop)
+        result["trace_id"] = f"{span.get_span_context().trace_id:032x}"
+        return result
+
+
+def _run_agent(
+    question: str, context: str | None, history: list[dict[str, str]] | None, stop: Event | None,
 ) -> dict:
     """
     使用 LangChain 运行 AegisOps Agent。
@@ -96,9 +111,32 @@ def run_agent_langchain(
     )
 
     tool_call_records = []
+    started = monotonic()
+    model_ms = 0
+    usage_totals = {"input_tokens": 0, "output_tokens": 0}
+    usage_rounds = 0
 
     for round_index in range(MAX_TOOL_ROUNDS + 1):
-        message = model.invoke(messages)
+        if stop is not None and stop.is_set():
+            raise RuntimeError("Execution was cancelled")
+        model_started = monotonic()
+        with research_span(tracer, "Ops model", attributes={"gen_ai.operation.name": "chat"}) as span:
+            message = model.invoke(messages)
+            usage = message.usage_metadata
+            if usage is not None:
+                record_model_usage(span, usage["input_tokens"], usage["output_tokens"])
+        model_ms += round((monotonic() - model_started) * 1000)
+        if usage is not None:
+            usage_rounds += 1
+            for field in usage_totals:
+                usage_totals[field] += usage[field]
+        metrics = {
+            "model_calls": round_index + 1,
+            "model_ms": model_ms,
+            "duration_ms": round((monotonic() - started) * 1000),
+        }
+        if usage_rounds == round_index + 1:
+            metrics.update(usage_totals)
         requested_calls = message.tool_calls or []
 
         # 模型没有请求工具，直接返回最终回答
@@ -115,6 +153,7 @@ def run_agent_langchain(
                 "answer": answer.strip(),
                 "tool_calls": tool_call_records,
                 "tool_call_count": len(tool_call_records),
+                "metrics": metrics,
             }
 
         # 达到上限后，不再执行新的工具调用
@@ -128,12 +167,15 @@ def run_agent_langchain(
                 "tool_calls": tool_call_records,
                 "tool_call_count": len(tool_call_records),
                 "stopped_by_limit": True,
+                "metrics": metrics,
             }
 
         # 必须保留模型返回的工具调用消息
         messages.append(message)
 
         for tool_call in requested_calls:
+            if stop is not None and stop.is_set():
+                raise RuntimeError("Execution was cancelled")
             tool_name = tool_call.get("name")
             arguments = tool_call.get("args") or {}
             tool_call_id = tool_call.get("id")
@@ -144,13 +186,14 @@ def run_agent_langchain(
                 )
 
             # 现有工具注册器负责白名单、参数和实际执行校验
-            result = execute_tool(
-                name=tool_name,
-                arguments_json=json.dumps(
-                    arguments,
-                    ensure_ascii=False,
-                ),
-            )
+            tool_started = monotonic()
+            with research_span(tracer, "Ops tool") as span:
+                result = execute_tool(name=tool_name, arguments_json=json.dumps(arguments, ensure_ascii=False))
+                if result.get("tool"):
+                    span.set_attribute("tool.name", result["tool"])
+                if not result.get("success"):
+                    span.set_attribute("error.type", "ToolFailure")
+                    span.set_status(StatusCode.ERROR)
 
             logger.info(
                 "LangChain Agent 工具调用：name=%s success=%s",
@@ -163,6 +206,7 @@ def run_agent_langchain(
                     "tool_name": tool_name,
                     "success": result.get("success", False),
                     "result": result,
+                    "duration_ms": round((monotonic() - tool_started) * 1000),
                 }
             )
 

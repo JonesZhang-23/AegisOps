@@ -65,7 +65,7 @@ def delete_knowledge_base_cache(
 ) -> int:
     """
     删除指定知识库的所有 RAG 答案缓存。
-    兼容 v1、v2 缓存键，返回删除的缓存数量。
+    兼容 v1、v2、v3 缓存键，返回删除的缓存数量。
     """
     if knowledge_base_id <= 0:
         raise ValueError("知识库 ID 必须大于 0")
@@ -73,7 +73,7 @@ def delete_knowledge_base_cache(
     deleted_count = 0
 
     # 精确匹配版本和知识库 ID，避免误删其他知识库的缓存
-    for version in ("v1", "v2"):
+    for version in ("v1", "v2", "v3"):
         pattern = (
             f"aegisops:rag:{version}:"
             f"{knowledge_base_id}:*"

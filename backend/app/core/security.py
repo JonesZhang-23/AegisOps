@@ -1,10 +1,14 @@
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from os import getenv
+from secrets import token_urlsafe
+from uuid import uuid4
 
 import jwt
 
 
-# JWT 密钥
-SECRET_KEY = "aegisops-secret-key-change-this-later"
+# 本地单进程可使用临时密钥，多进程部署需共享显式配置的密钥。
+SECRET_KEY = getenv("JWT_SECRET_KEY") or token_urlsafe(48)
 
 # JWT 加密算法
 ALGORITHM = "HS256"
@@ -27,7 +31,8 @@ def create_access_token(data: dict):
     )
 
     to_encode.update({
-        "exp": expire
+        "exp": expire,
+        "jti": uuid4().hex,
     })
 
     # 生成 JWT
@@ -38,3 +43,7 @@ def create_access_token(data: dict):
     )
 
     return encoded_jwt
+
+
+def password_version(password_hash: str) -> str:
+    return sha256(password_hash.encode()).hexdigest()

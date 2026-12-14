@@ -1,0 +1,34 @@
+# AegisOps 2.1 项目约定
+
+- 精排服务放在 backend/app/services/reranker.py，固定版本权重仅存本地模型缓存，在线请求只读加载。新增业务场景集放在 backend/tests/retrieval_ops.json，单列样本来源，单独报告，不与 ops-1 合并计分。
+- 检索策略变更要隔离校准与评测查询。校准样本放在 backend/tests/retrieval_calibration.json。沿用冻结的 ops-1 做前后同口径对比，正例被拒时按零召回计分，同时统计负例拒答和正例误拒。
+- 2.1 检索共用 hybrid_search.py。知识库倒排索引按库持久化在 chroma_db 下，Wiki 倒排索引随只读快照发布。索引文件通过临时写入、原子替换发布，重建由库所有者或 Wiki 同步命令触发。
+- 检索基准数据位于 backend/tests，版本、语料摘要和测量结果随评测保存。离线检索评测不调用生成模型。
+
+- 当前工作区是 2.1 开发副本。PyCharm 中的 1.0 仓库只读。
+- 保留 backend/app 下的 api、models、schemas、core 和 services 分层。新增自动化回归放在 backend/tests，文件名采用 test_*.py。原有测试脚本先保留。
+- Wiki.js 只读 HTTP 适配器位于 backend/app/services，页面数据模型位于 backend/app/schemas。单元测试使用 HTTPX MockTransport，真实 Wiki 集成单独验证。
+- Wiki 清理由 wiki_sync.py 按站点和页面 ID 执行。权限不足、网络异常和标题未命中均不能作为删除依据。未完成的清理日志与快照放在同一卷，恢复完成前暂停快照检索。知识库跨存储写入失败按 MySQL 已提交文本块修复，不修改数据库结构。
+- Wiki 单页同步与召回入口是 `python -B backend/wiki_sync.py sync "页面标题"` 和 `python -B backend/wiki_sync.py search "问题"`。Wiki 向量独立存放在 backend/chroma_db/wiki，属于本地运行数据。
+- 本地只读 Wiki MCP 使用 stdio，服务入口为 backend/wiki_mcp_server.py，发现和调用入口为 backend/wiki_mcp_client.py。
+- LangGraph 本地证据检索入口为 `python -B backend/wiki_research.py "问题"`。工具调用经 Wiki MCP 完成，状态定义和节点位于 backend/app/services。
+- Wiki 研究 HTTP 入口为 `POST /api/research/wiki`，沿用后端管理员认证。后端进程和 Wiki 同步命令需使用同一份 Wiki 索引。
+- 公开资料检索由 backend/app/services/public_web_service.py 接入 Stack Exchange API。仅发送用户单独提供的公开关键词，不发送研究问题全文、内部 Wiki 片段或二次规划查询。
+- 工作台研究任务和证据检查点由 backend/app/services/research_task_service.py 存入 Redis，按 AegisOps 用户隔离，保留 7 天。工作台展示最近 20 项。
+- 收藏的证据由 backend/app/services/research_memory_service.py 按 AegisOps 用户长期保存。新任务显式选用历史证据，原始引用链接随证据保留。
+- 统一工作台由 FastAPI 在 /research/ 同源提供。页面、样式和研究流程位于 backend/app/static/research 的 index.html、styles.css 和 app.js。认证状态保存在页面内存中。
+- 平台共用原工作台入口与认证。Dashboard、Ops 和知识库交互放在 backend/app/static/research/platform.js。Ops 历史按用户保存，平台对话使用模块隔离键，旧客户端继续使用原会话键。
+- 普通账号可使用 Ops 和自己的知识库。Research、研究任务、收藏和 Eval 沿用管理员权限。固定 Redis 诊断和本机 Ops MCP 共用白名单执行服务。
+- 通用 Agent 执行入口位于 backend/app/api/executions.py。按类型校验请求和权限，复用现有 Research 检查点、Ops 对话和固定诊断逻辑，旧路由继续可用。
+- 强化版工具容器由 backend/tool_sandbox_worker.py 提供，应用通过 Unix socket 调用。隔离部署中的调用失败直接返回错误，CLI 单独运行沿用本地实现。Wiki 同步同时发布只读供检索进程使用的快照。
+- 后台执行生命周期放在 backend/app/services/execution_jobs.py，使用独立 Redis 键和每个账号的幂等键。评测版本及有效对比口径由 backend/evaluate_research.py 与 backend/app/services/research_eval_service.py 管理。
+- 本机密码恢复入口为 backend/reset_password.py，仅在能访问现有后端运行环境的终端操作，密码交互输入。
+- Wiki.js 开发部署使用 backend/compose.wiki.yaml，项目名为 aegisops-wiki，数据库独立于后端 MySQL。配置检查沿用 backend/.env 入口。
+- 本地部署文件位于 backend。真实配置放在忽略的 backend/.env，只提交占位示例。上传文件、向量库、虚拟环境和测试缓存属于本地运行数据。可删除的运行数据也须经用户确认后清理。
+- Python 3.13。命令从仓库根目录运行。安装生产依赖使用 python -m pip install -r backend/requirements.txt -r backend/requirements-retrieval.txt，开发回归依赖使用 backend/requirements-dev.txt。
+- 回归使用 python -B -m pytest -p no:cacheprovider，收集范围见 pytest.ini。真实服务联调另记执行结果。
+- 真实研究评测入口为 `python -B backend/evaluate_research.py`，使用已同步的 Redis 样例页、公开技术资料和已配置的模型服务。失败时返回非零退出码。
+- 评测历史写入 backend/chroma_db/evaluation_history.json，保留最近 20 次，使用独立锁和原子替换写入。research_eval.json 是旧快照的读取兼容入口。版本比较使用同一数据集。召回率按人工标注来源计算，无标注用例不参与召回率平均值。
+- Compose 配置检查使用 docker compose --env-file backend/.env -f backend/compose.yaml config --quiet。启动使用同样的前缀执行 up --build -d。
+- 可复现的本地交付入口为 backend/dev_setup.py，管理员初始化由 backend/create_admin.py 完成。验收环境可指定独立 Compose 项目名和本机端口。
+- 数据库 schema 变更、迁移以及删除文件等操作遵守用户的单独确认边界。新增功能保留旧 API 的认证、路径和响应契约。

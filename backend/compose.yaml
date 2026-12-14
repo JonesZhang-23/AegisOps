@@ -1,0 +1,163 @@
+name: aegisops-dev
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${AEGISOPS_PORT:-8000}:8000"
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: aegisops
+      MYSQL_PASSWORD: ${DOCKER_MYSQL_PASSWORD:?请配置业务用户密码}
+      MYSQL_DATABASE: aegisops
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: "0"
+      REDIS_USERNAME: aegisops
+      REDIS_PASSWORD_FILE: /run/redis-app/password
+      HF_HOME: /app/model_cache
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
+      LLM_MODEL: ${LLM_MODEL:-}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      EVAL_INPUT_USD_PER_MTOK: ${EVAL_INPUT_USD_PER_MTOK:-}
+      EVAL_OUTPUT_USD_PER_MTOK: ${EVAL_OUTPUT_USD_PER_MTOK:-}
+      REDIS_TOOL_SOCKET: /run/redis-tools/tool.sock
+      WIKI_TOOL_SOCKET: /run/wiki-tools/tool.sock
+      WIKI_SANDBOX_INDEX: /app/wiki_tool_index/wiki_sandbox.json
+      EXECUTION_WORKER: "1"
+    volumes:
+      - uploads_data:/app/uploads
+      - chroma_data:/app/chroma_db
+      - model_cache:/app/model_cache
+      - redis_tool_ipc:/run/redis-tools:ro
+      - redis_app_auth:/run/redis-app:ro
+      - wiki_tool_ipc:/run/wiki-tools:ro
+      - wiki_tool_index:/app/wiki_tool_index
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redis-tools:
+        condition: service_healthy
+      wiki-tools:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=4).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DOCKER_MYSQL_ROOT_PASSWORD:?请配置管理员密码}
+      MYSQL_DATABASE: aegisops
+      MYSQL_USER: aegisops
+      MYSQL_PASSWORD: ${DOCKER_MYSQL_PASSWORD:?请配置业务用户密码}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u \"$$MYSQL_USER\" -D \"$$MYSQL_DATABASE\" -Nse 'SELECT 1' >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  redis:
+    image: redis:7.4
+    command: ["sh", "/usr/local/etc/redis/aegisops-bootstrap.sh"]
+    volumes:
+      - redis_data:/data
+      - redis_app_auth:/run/redis-app
+      - ./redis_bootstrap.sh:/usr/local/etc/redis/aegisops-bootstrap.sh:ro
+    networks:
+      - default
+      - diagnostics
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --user diagnostics --pass local --no-auth-warning ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis-tools:
+    build: &sandbox_build
+      context: .
+      dockerfile: Dockerfile
+      target: sandbox
+    command: ["python", "-m", "uvicorn", "tool_sandbox_worker:app", "--uds", "/run/redis-tools/tool.sock", "--limit-concurrency", "8", "--no-access-log"]
+    environment:
+      SANDBOX_KIND: redis
+      REDIS_HOST: redis
+      REDIS_USERNAME: diagnostics
+      OTEL_SERVICE_NAME: aegisops-redis-sandbox
+    volumes:
+      - redis_tool_ipc:/run/redis-tools
+    networks:
+      - diagnostics
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 32
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.connect('/run/redis-tools/tool.sock'); s.close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  wiki-tools:
+    build: *sandbox_build
+    command: ["python", "-m", "uvicorn", "tool_sandbox_worker:app", "--uds", "/run/wiki-tools/tool.sock", "--limit-concurrency", "3", "--no-access-log"]
+    environment:
+      SANDBOX_KIND: wiki
+      OTEL_SERVICE_NAME: aegisops-wiki-sandbox
+      HF_HOME: /app/model_cache
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - wiki_tool_ipc:/run/wiki-tools
+      - wiki_tool_index:/app/wiki_tool_index:ro
+      - model_cache:/app/model_cache:ro
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    cpus: 1
+    pids_limit: 48
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.connect('/run/wiki-tools/tool.sock'); s.close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+networks:
+  diagnostics:
+    internal: true
+
+volumes:
+  mysql_data:
+  redis_data:
+  uploads_data:
+  chroma_data:
+  model_cache:
+  redis_tool_ipc:
+  redis_app_auth:
+  wiki_tool_ipc:
+  wiki_tool_index:

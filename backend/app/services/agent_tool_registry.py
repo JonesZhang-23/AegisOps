@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Any, Callable
 
 from app.services.redis_diagnostic_service import (
@@ -6,6 +7,7 @@ from app.services.redis_diagnostic_service import (
     get_redis_memory_info,
     get_redis_server_info,
 )
+from app.services.tool_sandbox_client import SandboxError, invoke_sandbox
 
 
 # 只登记经过我们审核的工具，不接受模型提供的任意函数名
@@ -103,8 +105,12 @@ def execute_tool(
                 "error": "该工具不接受参数",
             }
 
-        function: Callable[[], dict[str, Any]] = tool["function"]
-        result = function()
+        socket = os.getenv("REDIS_TOOL_SOCKET")
+        if socket:
+            result = invoke_sandbox(socket, "/redis/" + name, {})
+        else:
+            function: Callable[[], dict[str, Any]] = tool["function"]
+            result = function()
 
         # 避免工具执行异常直接中断 Agent 主流程
         if not isinstance(result, dict):
@@ -115,6 +121,8 @@ def execute_tool(
 
         return result
 
+    except SandboxError as error:
+        return {"tool": name, "success": False, "error": str(error)}
     except (json.JSONDecodeError, TypeError, ValueError):
         return {
             "success": False,

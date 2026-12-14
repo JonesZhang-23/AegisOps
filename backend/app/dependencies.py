@@ -6,7 +6,7 @@ import jwt
 from app.database import get_db
 from app.models.user import User
 from app.core.redis_client import redis_client
-from app.core.security import SECRET_KEY, ALGORITHM
+from app.core.security import SECRET_KEY, ALGORITHM, password_version
 
 
 # Bearer Token 认证
@@ -47,7 +47,7 @@ def get_current_user(
     # 3. 获取用户 ID
     user_id = payload.get("sub")
 
-    if user_id is None:
+    if not isinstance(user_id, str) or not user_id.isascii() or not user_id.isdecimal():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token 中缺少用户信息"
@@ -57,7 +57,7 @@ def get_current_user(
     redis_key = f"login:token:{token}"
     stored_user_id = redis_client.get(redis_key)
 
-    if stored_user_id is None:
+    if stored_user_id != user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="登录状态已失效，请重新登录"
@@ -75,6 +75,8 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="用户不存在"
         )
+    if "pwd" in payload and payload["pwd"] != password_version(user.password_hash):
+        raise HTTPException(status_code=401, detail="登录状态已失效，请重新登录")
 
     # 6. 返回当前用户
     return user

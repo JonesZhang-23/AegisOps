@@ -1,3 +1,5 @@
+from time import monotonic
+
 from app.services.vector_store_service import search_similar_chunks
 from app.services.langchain_agent_service import (
     run_agent_langchain,
@@ -7,6 +9,7 @@ def run_rag_agent(
     question: str,
     knowledge_base_id: int,
     top_k: int = 5,
+    mode: str = "hybrid",
 ) -> dict:
     """
     联合诊断：
@@ -26,11 +29,14 @@ def run_rag_agent(
         raise ValueError("top_k 必须在 1 到 10 之间")
 
     # 第一步：检索当前知识库的相关文本
+    retrieval_started = monotonic()
     matches = search_similar_chunks(
         query=question,
         knowledge_base_id=knowledge_base_id,
         top_k=top_k,
+        **({"mode": mode} if mode != "hybrid" else {}),
     )
+    retrieval_ms = round((monotonic() - retrieval_started) * 1000)
 
     context_parts = []
     sources = []
@@ -55,6 +61,7 @@ def run_rag_agent(
             "chunk_index": metadata.get("chunk_index"),
             "content": content,
             "distance": match.get("distance"),
+            "retrieval": match.get("retrieval"),
         })
 
     if context_parts:
@@ -82,6 +89,8 @@ def run_rag_agent(
         "sources": sources,
         "tool_calls": agent_result["tool_calls"],
         "tool_call_count": agent_result["tool_call_count"],
+        "trace_id": agent_result.get("trace_id"),
+        "metrics": {**agent_result.get("metrics", {}), "retrieval_ms": retrieval_ms},
         "stopped_by_limit": agent_result.get(
             "stopped_by_limit",
             False,

@@ -1,7 +1,8 @@
+from app.services.hybrid_search import POLICY
 from app.services.langchain_rag_service import (
     generate_answer_langchain,
 )
-from app.services.vector_store_service import search_similar_chunks
+from app.services.vector_store_service import revision, search_similar_chunks
 import hashlib
 import logging
 
@@ -15,6 +16,7 @@ def answer_question(
     knowledge_base_id: int,
     top_k: int = 5,
     history: list[dict[str, str]] | None = None,
+    mode: str = "hybrid",
 ) -> dict:
     """
     RAG 问答：
@@ -33,7 +35,8 @@ def answer_question(
         raise ValueError("top_k 必须在 1 到 10 之间")
 
     # 仅缓存没有历史上下文的普通问答
-    use_cache = not history
+    version = revision(knowledge_base_id)
+    use_cache = not history and bool(version)
     cache_key = None
 
     if use_cache:
@@ -45,8 +48,8 @@ def answer_question(
         ).hexdigest()
 
         cache_key = (
-            f"aegisops:rag:v2:"
-            f"{knowledge_base_id}:{top_k}:{question_hash}"
+            f"aegisops:rag:v3:"
+            f"{knowledge_base_id}:{version}:{POLICY}:{mode}:{top_k}:{question_hash}"
         )
 
         logging.info(
@@ -58,7 +61,7 @@ def answer_question(
         try:
             cached_result = get_json_cache(cache_key)
 
-            if isinstance(cached_result, dict):
+            if isinstance(cached_result, dict) and revision(knowledge_base_id) == version:
                 logging.info("RAG 缓存命中")
                 return cached_result
 
@@ -73,17 +76,14 @@ def answer_question(
         query=question.strip(),
         knowledge_base_id=knowledge_base_id,
         top_k=top_k,
+        **({"mode": mode} if mode != "hybrid" else {}),
     )
 
     # 没有检索到资料时，不让模型凭空生成知识库答案
     if not matches:
         return {
-            "answer": (
-                "当前知识库没有检索到可用的参考资料，"
-                "暂时无法根据该知识库回答这个问题。"
-                "请确认文档已经上传、处理成功，"
-                "并尝试使用更贴近文档内容的提问方式。"
-            ),
+            "answer": "当前知识库没有检索到可用的参考资料，证据不足，暂时无法回答。请补充文档或提供具体关键词。",
+            "abstained": True,
             "sources": [],
             "retrieved_count": 0,
         }
@@ -102,11 +102,19 @@ def answer_question(
 
     context = "\n\n".join(context_parts)
 
-    answer = generate_answer_langchain(
+    response = generate_answer_langchain(
         question=question,
         context=context,
         history=history,
     )
+
+    quote = response.quote.strip()
+    answer = response.answer.strip()
+    if not (response.sufficient and answer and quote and any(quote in hit["content"] for hit in matches)):
+        return {
+            "answer": "检索到了相关资料，但原文证据不足，无法可靠回答这个问题。",
+            "abstained": True, "sources": [], "retrieved_count": 0,
+        }
 
     sources = []
 
@@ -119,18 +127,21 @@ def answer_question(
                 "document_id": metadata.get("document_id"),
                 "chunk_index": metadata.get("chunk_index"),
                 "content": match.get("content"),
+                "supporting_quote": quote if quote in match["content"] else None,
                 "distance": match.get("distance"),
+                "retrieval": match.get("retrieval"),
             }
         )
 
     result = {
         "answer": answer,
+        "abstained": False,
         "sources": sources,
         "retrieved_count": len(matches),
     }
 
     # 只缓存成功检索并生成答案的普通问答
-    if use_cache and cache_key:
+    if use_cache and cache_key and not (matches[0].get("retrieval") or {}).get("failed"):
         try:
             set_json_cache(
                 key=cache_key,

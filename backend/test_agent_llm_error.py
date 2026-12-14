@@ -1,4 +1,5 @@
 
+import os
 from unittest.mock import MagicMock, patch
 
 from app.services import agent_service
@@ -14,6 +15,7 @@ def test_agent_handles_llm_failure():
     )
 
     with (
+        patch.dict(os.environ, {"LLM_MODEL": "test-model"}),
         patch.object(
             agent_service,
             "get_llm_client",

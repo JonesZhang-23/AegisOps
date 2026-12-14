@@ -1,8 +1,9 @@
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 from pwdlib import PasswordHash
 
 from app.models.user import User
-from app.core.security import create_access_token
+from app.core.security import create_access_token, password_version
 from app.core.redis_client import redis_client
 
 
@@ -76,7 +77,8 @@ def login_user(
     access_token = create_access_token({
         "sub": str(user.id),
         "username": user.username,
-        "role": user.role
+        "role": user.role,
+        "pwd": password_version(user.password_hash),
     })
 
     # 4. 将 Token 保存到 Redis
@@ -97,3 +99,20 @@ def login_user(
         "username": user.username,
         "role": user.role
     }
+
+
+def replace_password(db: Session, user: User, new_password: str) -> bool:
+    user_id = user.id
+    modified = db.execute(
+        update(User).where(User.id == user_id, User.password_hash == user.password_hash)
+        .values(password_hash=password_hash.hash(new_password))
+    )
+    if modified.rowcount != 1:
+        db.rollback()
+        return False
+    # Remove legacy sessions too, including sessions issued before password claims existed.
+    for key in redis_client.scan_iter(match="login:token:*"):
+        if redis_client.get(key) == str(user_id):
+            redis_client.delete(key)
+    db.commit()
+    return True

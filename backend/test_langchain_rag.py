@@ -24,10 +24,10 @@ def main():
     print(question)
 
     print("\n模型回答：")
-    print(answer)
+    print(answer.answer)
 
-    if not answer.strip():
-        raise RuntimeError("回答为空")
+    if not answer.sufficient or not answer.answer.strip() or not answer.quote.strip() or answer.quote not in context:
+        raise RuntimeError("回答或引文未通过核验")
 
     print("\nLangChain RAG 模型调用测试通过！")
 

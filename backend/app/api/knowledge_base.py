@@ -1,7 +1,9 @@
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import Request, APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.schemas.qa import QARequest
+from app.services.vector_store_service import IndexConflict, index_status, search_similar_chunks
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models.user import User
@@ -134,3 +136,29 @@ def delete_knowledge_base_api(
         db=db,
         knowledge_base=knowledge_base,
     )
+
+
+
+@router.post("/{knowledge_base_id}/search")
+def preview(data: QARequest, kb=Depends(get_knowledge_base_api)):
+    if not data.question.strip():
+        raise HTTPException(422, "检索问题不能为空")
+    return search_similar_chunks(data.question, kb.id, data.top_k, data.mode)
+
+
+@router.get("/{knowledge_base_id}/index")
+@router.post("/{knowledge_base_id}/index/rebuild")
+def inspect_index(request: Request, kb=Depends(get_knowledge_base_api)):
+    try:
+        return index_status(kb.id, rebuild=request.method == "POST", check_sql=True)
+    except IndexConflict as error:
+        raise HTTPException(409, str(error)) from error
+
+
+@router.post("/{knowledge_base_id}/index/repair")
+def repair_index(kb=Depends(get_knowledge_base_api)):
+    """从当前账号知识库的 MySQL 已提交片段重建向量和倒排索引。"""
+    try:
+        return index_status(kb.id, repair_sql=True)
+    except IndexConflict as error:
+        raise HTTPException(409, str(error)) from error

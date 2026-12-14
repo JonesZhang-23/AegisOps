@@ -38,6 +38,16 @@ MAX_FILE_SIZE = 5 * 1024 * 1024
 ALLOWED_SUFFIXES = {".txt"}
 
 
+@router.get("/{knowledge_base_id}/documents", response_model=list[DocumentResponse])
+def list_documents(knowledge_base_id: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    if get_knowledge_base(db=db, knowledge_base_id=knowledge_base_id, owner_id=current_user.id) is None:
+        raise HTTPException(status_code=404, detail="知识库不存在或无权访问")
+    return db.query(Document).filter(Document.knowledge_base_id == knowledge_base_id).order_by(
+        Document.id.desc()
+    ).all()
+
+
 @router.post(
     "/{knowledge_base_id}/documents",
     response_model=DocumentResponse,
@@ -254,42 +264,20 @@ def delete_document_api(
     # 提前保存文件路径，后续删除数据库记录后仍可使用
     file_path = Path(document.file_path)
 
-    # 3. 先删除 Chroma 中该文档的向量
-    # 如果这一步失败，就不继续删除 MySQL 记录
-    try:
-        delete_document_chunks(document_id)
-
-    except Exception as exc:
-        logging.exception(
-            "删除 Chroma 文档向量失败：document_id=%s",
-            document_id,
-        )
-
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除文档向量失败，请检查后端日志",
-        ) from exc
-
-    # 4. 删除 MySQL 中的文本块和文档记录
+    # 暂存 SQL 删除，索引写入与数据库提交由同一个知识库锁保护。
     try:
         db.query(DocumentChunk).filter(
             DocumentChunk.document_id == document_id
         ).delete(synchronize_session=False)
-
         db.delete(document)
-        db.commit()
-
+        db.flush()
+        delete_document_chunks(document_id, knowledge_base_id, db=db)
     except Exception as exc:
         db.rollback()
-
-        logging.exception(
-            "删除 MySQL 文档记录失败：document_id=%s",
-            document_id,
-        )
-
+        logging.exception("文档删除或索引发布失败：document_id=%s", document_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除文档数据库记录失败，请检查后端日志",
+            detail="文档删除或索引发布失败，请核对文档和索引状态",
         ) from exc
 
     # 5. 删除原始上传文件

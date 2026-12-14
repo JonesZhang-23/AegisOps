@@ -1,0 +1,550 @@
+{
+  "version": "aegis-ops-1",
+  "provenance": "按仓库文档和代码整理的业务场景，人工设计查询与标注，非生产用户日志。",
+  "sources": {
+    "port": "README.md",
+    "health": "main.py",
+    "reset": "reset_password.py",
+    "role": "README.md",
+    "chunks": "app/services/text_splitter.py",
+    "upload": "app/api/document.py",
+    "rebuild": "app/services/vector_store_service.py",
+    "wiki": "app/services/wiki_sync_service.py",
+    "cite": "app/services/wiki_report_service.py",
+    "public": "README.md",
+    "saved": "app/services/research_memory_service.py",
+    "resume": "app/services/research_task_service.py",
+    "limits": "app/services/execution_jobs.py",
+    "retry": "app/services/execution_jobs.py",
+    "dedup": "app/services/execution_jobs.py",
+    "cancel": "README.md",
+    "trace": "app/core/telemetry.py",
+    "cost": "app/core/telemetry.py",
+    "tools": "README.md",
+    "socket": "app/services/tool_sandbox_client.py"
+  },
+  "documents": {
+    "port": "本机验收实例 aegisops-final-acceptance 使用 8004 端口。新装工作台默认端口 8000，--port 可另选端口。",
+    "health": "GET /healthz 核查 MySQL、Redis 及两类工具沙箱的健康状态。依赖异常时返回 HTTP 503。",
+    "reset": "忘记密码可在实际后端容器内运行 python -B reset_password.py 用户名，按提示重复输入新密码。",
+    "role": "普通账号可以使用个人知识库和 Ops Agent，Research 研究任务与 Eval 评测需要管理员身份。",
+    "chunks": "文本切分 split_text 默认 chunk_size 为 500 字符，overlap 为 50 字符，相邻块保留重叠上下文。",
+    "upload": "知识库文档上传仅接收不超过 5 MB 的 TXT 文件。上传后的 pending 状态需要执行处理操作才会入库。",
+    "rebuild": "知识库倒排索引重建从 Chroma 现有片段恢复。若索引版本在重建期间变化，返回 409 冲突，请重试。",
+    "wiki": "Wiki 同步以页面来源与内容哈希判定是否复用向量。wiki_sync.py rebuild 可重新发布沙箱快照，超过 32 MiB 保留旧快照。",
+    "cite": "研究报告引用必须是证据中的连续原文，验证 quote 和 evidence_id 后由后端补充 source_url。",
+    "public": "Stack Exchange 仅接收用户主动填写的公开检索关键词。外部已采纳答案展示作者与许可。",
+    "saved": "只有已完成且存在证据的研究任务允许收藏。收藏记录按用户隔离，最多保存前五条证据。",
+    "resume": "研究任务检查点 evidence_saved 保存已检索的证据。生成报告中断后可从该阶段恢复，研究记录保留七天。",
+    "limits": "任务队列上限 QUEUE_LIMIT 为 100，单账号最多 5 个待处理任务，OWNER_LIMIT 限制单个用户。",
+    "retry": "后台作业租约 LEASE 为 15 秒，任务截止时间 JOB_TIMEOUT 为 420 秒，ATTEMPT_LIMIT 最多三次尝试。",
+    "dedup": "同一用户提交后台任务时复用 Idempotency-Key 和相同输入可返回同一任务。键相同但输入不同触发 409。",
+    "cancel": "取消排队中的 Ops 对话不会向历史写入新消息。已经发给模型服务商的调用可能仍在继续处理。",
+    "trace": "OpenTelemetry 通过 OTEL_EXPORTER_OTLP_ENDPOINT 连接追踪收集器。Trace ID 串联各阶段，Span 不记录提示词全文或密钥。",
+    "cost": "EVAL_INPUT_USD_PER_MTOK 和 EVAL_OUTPUT_USD_PER_MTOK 配置每百万输入输出 Token 费率。缺少费率或用量时不估算调用成本。",
+    "tools": "Redis 诊断沙箱按照 ACL 白名单执行 PING、INFO 等只读操作。固定诊断按钮直接执行工具，自由对话由模型选工具。",
+    "socket": "工具沙箱通过 Unix socket 通信，客户端等待超时为 12 秒，响应上限 64 KiB，超限拒收。"
+  },
+  "queries": [
+    [
+      "mixed",
+      "aegisops-final-acceptance",
+      [
+        "port"
+      ]
+    ],
+    [
+      "zh",
+      "新装默认端口",
+      [
+        "port"
+      ]
+    ],
+    [
+      "semantic",
+      "我的工作台怎么没有监听在演示用的地址",
+      [
+        "port"
+      ]
+    ],
+    [
+      "mixed",
+      "GET /healthz",
+      [
+        "health"
+      ]
+    ],
+    [
+      "zh",
+      "健康检查异常状态码",
+      [
+        "health"
+      ]
+    ],
+    [
+      "semantic",
+      "怎么确认数据库和两个工具容器都在正常工作",
+      [
+        "health"
+      ]
+    ],
+    [
+      "mixed",
+      "reset_password.py",
+      [
+        "reset"
+      ]
+    ],
+    [
+      "zh",
+      "忘记密码怎么重设",
+      [
+        "reset"
+      ]
+    ],
+    [
+      "semantic",
+      "管理员登不进去时怎样在终端恢复账号",
+      [
+        "reset"
+      ]
+    ],
+    [
+      "mixed",
+      "Research Eval",
+      [
+        "role"
+      ]
+    ],
+    [
+      "zh",
+      "普通账号有哪些权限",
+      [
+        "role"
+      ]
+    ],
+    [
+      "semantic",
+      "为什么我能做运维诊断却看不到研究入口",
+      [
+        "role"
+      ]
+    ],
+    [
+      "mixed",
+      "chunk_size overlap",
+      [
+        "chunks"
+      ]
+    ],
+    [
+      "zh",
+      "分块长度和重叠量",
+      [
+        "chunks"
+      ]
+    ],
+    [
+      "semantic",
+      "上传的长文章在切开时如何防止上下文断掉",
+      [
+        "chunks"
+      ]
+    ],
+    [
+      "mixed",
+      "TXT pending",
+      [
+        "upload"
+      ]
+    ],
+    [
+      "zh",
+      "文档上传限制",
+      [
+        "upload"
+      ]
+    ],
+    [
+      "semantic",
+      "为什么刚传的文件还搜不到",
+      [
+        "upload"
+      ]
+    ],
+    [
+      "mixed",
+      "Chroma 409",
+      [
+        "rebuild"
+      ]
+    ],
+    [
+      "zh",
+      "倒排索引怎么重建",
+      [
+        "rebuild"
+      ]
+    ],
+    [
+      "semantic",
+      "构建关键词词表时有人更新文档应该怎么办",
+      [
+        "rebuild"
+      ]
+    ],
+    [
+      "mixed",
+      "wiki_sync.py rebuild",
+      [
+        "wiki"
+      ]
+    ],
+    [
+      "zh",
+      "快照大小限制",
+      [
+        "wiki"
+      ]
+    ],
+    [
+      "semantic",
+      "百科页面没改过还需要重复向量化吗",
+      [
+        "wiki"
+      ]
+    ],
+    [
+      "mixed",
+      "evidence_id quote",
+      [
+        "cite"
+      ]
+    ],
+    [
+      "zh",
+      "引用如何核验",
+      [
+        "cite"
+      ]
+    ],
+    [
+      "semantic",
+      "怎样避免大模型编造一段来源链接",
+      [
+        "cite"
+      ]
+    ],
+    [
+      "mixed",
+      "Stack Exchange",
+      [
+        "public"
+      ]
+    ],
+    [
+      "zh",
+      "公开检索会发送什么",
+      [
+        "public"
+      ]
+    ],
+    [
+      "semantic",
+      "公司的完整提问会不会传到外部问答网站",
+      [
+        "public"
+      ]
+    ],
+    [
+      "mixed",
+      "saved_evidence",
+      [
+        "saved"
+      ]
+    ],
+    [
+      "zh",
+      "收藏证据的数量上限",
+      [
+        "saved"
+      ]
+    ],
+    [
+      "semantic",
+      "研究还没跑完能先保存材料吗",
+      [
+        "saved"
+      ]
+    ],
+    [
+      "mixed",
+      "evidence_saved",
+      [
+        "resume"
+      ]
+    ],
+    [
+      "zh",
+      "报告中断如何恢复",
+      [
+        "resume"
+      ]
+    ],
+    [
+      "semantic",
+      "上次找到的资料能否接着写报告",
+      [
+        "resume"
+      ]
+    ],
+    [
+      "mixed",
+      "OWNER_LIMIT",
+      [
+        "limits"
+      ]
+    ],
+    [
+      "zh",
+      "账号排队数量上限",
+      [
+        "limits"
+      ]
+    ],
+    [
+      "semantic",
+      "为什么这个用户提交第六个后台请求时会被拦住",
+      [
+        "limits"
+      ]
+    ],
+    [
+      "mixed",
+      "JOB_TIMEOUT",
+      [
+        "retry"
+      ]
+    ],
+    [
+      "zh",
+      "后台任务重试次数",
+      [
+        "retry"
+      ]
+    ],
+    [
+      "semantic",
+      "工作进程失联后多久能够回收执行权",
+      [
+        "retry"
+      ]
+    ],
+    [
+      "mixed",
+      "Idempotency-Key",
+      [
+        "dedup"
+      ]
+    ],
+    [
+      "zh",
+      "重复提交如何去重",
+      [
+        "dedup"
+      ]
+    ],
+    [
+      "semantic",
+      "网络超时后再点一次怎样避免任务执行两次",
+      [
+        "dedup"
+      ]
+    ],
+    [
+      "mixed",
+      "Ops 取消",
+      [
+        "cancel"
+      ]
+    ],
+    [
+      "zh",
+      "取消后是否写入历史",
+      [
+        "cancel"
+      ]
+    ],
+    [
+      "semantic",
+      "点了停止以后供应商还会继续生成吗",
+      [
+        "cancel"
+      ]
+    ],
+    [
+      "mixed",
+      "OTEL_EXPORTER_OTLP_ENDPOINT",
+      [
+        "trace"
+      ]
+    ],
+    [
+      "zh",
+      "链路追踪会记录哪些内容",
+      [
+        "trace"
+      ]
+    ],
+    [
+      "semantic",
+      "如何把一次请求的不同步骤连起来排查",
+      [
+        "trace"
+      ]
+    ],
+    [
+      "mixed",
+      "EVAL_INPUT_USD_PER_MTOK",
+      [
+        "cost"
+      ]
+    ],
+    [
+      "zh",
+      "模型调用成本怎么估算",
+      [
+        "cost"
+      ]
+    ],
+    [
+      "semantic",
+      "明明有请求统计为什么看不到花了多少钱",
+      [
+        "cost"
+      ]
+    ],
+    [
+      "mixed",
+      "Redis ACL",
+      [
+        "tools"
+      ]
+    ],
+    [
+      "zh",
+      "固定按钮如何选工具",
+      [
+        "tools"
+      ]
+    ],
+    [
+      "semantic",
+      "为什么按连接检查时模型调用次数是零",
+      [
+        "tools"
+      ]
+    ],
+    [
+      "mixed",
+      "Unix socket",
+      [
+        "socket"
+      ]
+    ],
+    [
+      "zh",
+      "工具响应大小上限",
+      [
+        "socket"
+      ]
+    ],
+    [
+      "semantic",
+      "隔离进程传回一大段内容时为什么失败",
+      [
+        "socket"
+      ]
+    ],
+    [
+      "multi",
+      "任务超时和队列容量如何配置",
+      [
+        "retry",
+        "limits"
+      ]
+    ],
+    [
+      "multi",
+      "Wiki 快照发布与报告引文核验",
+      [
+        "wiki",
+        "cite"
+      ]
+    ],
+    [
+      "multi",
+      "TXT 上传后如何切分",
+      [
+        "upload",
+        "chunks"
+      ]
+    ],
+    [
+      "multi",
+      "任务断点续跑和证据收藏",
+      [
+        "resume",
+        "saved"
+      ]
+    ],
+    [
+      "multi",
+      "Span 日志和模型计费",
+      [
+        "trace",
+        "cost"
+      ]
+    ],
+    [
+      "negative",
+      "咖啡豆应该怎样烘焙",
+      []
+    ],
+    [
+      "negative",
+      "如何给自行车打气",
+      []
+    ],
+    [
+      "negative",
+      "长城修建在哪个朝代",
+      []
+    ],
+    [
+      "negative",
+      "明天杭州有雾吗",
+      []
+    ],
+    [
+      "negative",
+      "怎么学习水彩绘画",
+      []
+    ],
+    [
+      "negative",
+      "Redis 的市场份额是多少",
+      []
+    ],
+    [
+      "negative",
+      "Wiki 创始人是哪国人",
+      []
+    ],
+    [
+      "negative",
+      "在哪里购买公司股票",
+      []
+    ]
+  ]
+}
